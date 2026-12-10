@@ -10,7 +10,9 @@ C++ reference behind a four-function C ABI, with a tool that measures how well t
 | `cryjax.tables` | strict parser of the release tables; checks their SHA-256; reproduces CRYPrimary's setup for a latitude and date (solar cycle, geomagnetic cutoff, partial rates, primary spectrum, live time per shower) | NumPy |
 | `cryjax.device` | `raw(...)`: one jitted program that draws whole raw showers on a JAX device (primary energy and live time, multiplicity, species, energies, delays, angles, charges, lateral positions); `DeviceSource`: the same showers served batch by batch | JAX (CPU or GPU), 64-bit mode |
 | `cryjax.native` | `CrySource`: raw showers from the C++ CRY 1.7 through the shim (`cryjax/native/cry_shim.cc`) | NumPy, ctypes, a built shim |
-| `cryjax.compare` | device vs native (or any two settings) on independent shards: rate and spectrum ratios with shard errors, per-bin Welch tests, Bonferroni over all bins | SciPy |
+| `cryjax.compare` | device vs native (or any two settings) on independent shards: rate and spectrum ratios with shard errors, per-bin Welch tests, Bonferroni over all bins; `compare_metrics` / `compare_spectra` take any shard summaries of the same layout (an experiment's accepted samples too) | SciPy |
+| `cryjax.timing` | generation timing of `raw` (per pass, after `block_until_ready`) and of the C++ source, each pass summarised (multiplicity, live time, rate per species) | NumPy; JAX for the device |
+| `cryjax.receipts` | checks of sampling receipts (table, latitude, date, subbox, threefry stream, device, capacities) and the exact exposure of independently seeded shards (no repeated seed, `math.fsum` live time) | standard library |
 
 **Raw showers only.** Both backends return showers in CRY's frame (metres, MeV, seconds; positions on the z = 0
 plane of the 300 m subbox; cumulative live time per shower). Projecting them onto a detector, energy cuts and the
@@ -49,6 +51,12 @@ Compare the backends:
 
 ```bash
 python -m cryjax.compare --a device --b native --shards 10 --showers 100000 --out report.json
+```
+
+Time them (`--native` adds the C++ reference; the first device pass includes compilation):
+
+```bash
+python -m cryjax.timing --showers 100000 --repeat 3 --dtype float32 --native --out timing.json
 ```
 
 ## Design rules

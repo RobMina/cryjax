@@ -56,3 +56,41 @@ def test_needs_two_shards():
     s = [C.summarise(synthetic(0))]
     with pytest.raises(ValueError, match="two shards"):
         C.compare(s, s)
+
+
+def test_compare_is_its_two_halves():
+    a = [C.summarise(synthetic(i)) for i in range(4)]
+    b = [C.summarise(synthetic(100 + i)) for i in range(5)]
+    report = C.compare(a, b)
+    spectra, family = C.compare_spectra(a, b)
+    assert report == {"metrics": C.compare_metrics(a, b), "spectra": spectra, "family": family}
+    s = report["spectra"]["13:w"]
+    assert len(s["tested_index"]) == len(s["pvalues"]) == s["tested_bins"] > 0
+    assert len(s["difference_se"]) == len(s["a"]) and s["l1_difference"] >= 0
+
+
+def test_metrics_with_one_shard_have_no_errors():
+    a, b = [C.summarise(synthetic(0))], [C.summarise(synthetic(1)), C.summarise(synthetic(2))]
+    m = C.compare_metrics(a, b)["particles_per_shower"]
+    assert m["a_se"] is None and m["ratio_se"] is None and m["b_se"] > 0 and m["ratio"] == pytest.approx(1, abs=.05)
+    with pytest.raises(ValueError, match="two shards"):
+        C.compare_spectra(a, b)
+
+
+def _per_event(summary):
+    """An experiment-style summary: normalised counts under another name, no raw counts, size in events."""
+    return {"events": summary["showers"], "metrics": summary["metrics"],
+            "histograms": {k: {"edges": h["edges"], "counts_per_event": h["counts_per_shower"]}
+                           for k, h in summary["histograms"].items()}}
+
+
+def test_other_layouts_estimate_the_counts():
+    a = [C.summarise(synthetic(i)) for i in range(4)]
+    b = [C.summarise(synthetic(100 + i)) for i in range(4)]
+    ours, _ = C.compare_spectra(a, b)
+    theirs, _ = C.compare_spectra([_per_event(s) for s in a], [_per_event(s) for s in b],
+                                  normalized="counts_per_event", size="events")
+    assert theirs.keys() == ours.keys()
+    for key in ours:     # equal shard sizes: mean x total size is the summed count, up to rounding at the threshold
+        np.testing.assert_allclose(theirs[key]["a"], ours[key]["a"], rtol=0, atol=0)
+        assert abs(theirs[key]["tested_bins"] - ours[key]["tested_bins"]) <= 1

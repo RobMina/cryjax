@@ -7,6 +7,10 @@ shard spread, and a Welch t-test in every bin populated by at least ``min_count`
 Bonferroni correction over all tested bins. The arms are independent samples, not paired draws: this measures
 agreement of the models, it does not prove equivalence, and absent rare species certify nothing.
 
+The statistics take any shard summaries of the same layout (``metrics``: {name: value}; ``histograms``: {name:
+{edges, <normalised counts>, optionally counts}}), so an experiment can compare its projected, accepted samples with the
+same tests: :func:`compare_metrics` (ratios; one shard per arm allowed) and :func:`compare_spectra` (Welch tests).
+
     python -m cryjax.compare --a device --b native --shards 10 --showers 100000 --out report.json
 """
 import argparse
@@ -58,26 +62,53 @@ def summarise(batch):
                                "counts": h.tolist()} for k, (e, h) in hists.items()}}
 
 
-def compare(a, b, *, min_count=20):
-    """Ratios and per-bin Welch tests of two lists of shard summaries (see the module docstring)."""
-    from scipy.stats import t as student_t
-    if len(a) < 2 or len(b) < 2:
-        raise ValueError("need at least two shards per arm for shard-spread errors")
+def _arm(shards, key, field):
+    return np.array([s["histograms"][key][field] for s in shards])
+
+
+def _count(shards, key, normalized, size):
+    """Particles per bin over an arm: the shards' raw ``counts`` when every shard has them, else the mean normalised
+    count times the arm's total size (for summaries that keep only normalised histograms)."""
+    if all("counts" in s["histograms"][key] for s in shards):
+        return np.sum([s["histograms"][key]["counts"] for s in shards], axis=0)
+    return _arm(shards, key, normalized).mean(axis=0) * sum(s[size] for s in shards)
+
+
+def compare_metrics(a, b):
+    """Shard-mean ratios of the scalar metrics two arms share; standard errors (and the ratio's) are None for an arm
+    of one shard."""
+    if not a or not b:
+        raise ValueError("need at least one shard per arm")
     metrics = {}
     for key in sorted(set.intersection(*[set(s["metrics"]) for s in a + b])):
         x = np.array([s["metrics"][key] for s in a])
         y = np.array([s["metrics"][key] for s in b])
-        ex, ey = x.std(ddof=1) / np.sqrt(len(x)), y.std(ddof=1) / np.sqrt(len(y))
+        ex = float(x.std(ddof=1) / np.sqrt(len(x))) if len(x) > 1 else None
+        ey = float(y.std(ddof=1) / np.sqrt(len(y))) if len(y) > 1 else None
         ratio = float(x.mean() / y.mean()) if y.mean() else None
-        ratio_se = float(np.hypot(ex / y.mean(), x.mean() * ey / y.mean()**2)) if y.mean() else None
-        metrics[key] = {"a": float(x.mean()), "b": float(y.mean()), "a_se": float(ex), "b_se": float(ey),
+        ratio_se = (float(np.hypot(ex / y.mean(), x.mean() * ey / y.mean()**2))
+                    if ex is not None and ey is not None and y.mean() else None)
+        metrics[key] = {"a": float(x.mean()), "b": float(y.mean()), "a_se": ex, "b_se": ey,
                         "ratio": ratio, "ratio_se": ratio_se}
+    return metrics
+
+
+def compare_spectra(a, b, *, min_count=20, normalized="counts_per_shower", size="showers"):
+    """Per-bin Welch tests of the histograms two arms share, Bonferroni over all tested bins: (spectra, family).
+
+    ``normalized`` names each histogram's per-shard normalised counts and ``size`` the shard summary's normaliser
+    (raw showers here; an experiment's summaries may count accepted events): a bin is tested when it holds at least
+    ``min_count`` particles in both arms (see :func:`_count`) and its shard spread is non-zero. Per spectrum: the arm
+    means, ``difference_se`` (every bin), ``tested_index`` and ``pvalues`` (tested bins), ``l1_difference`` (sum of
+    |mean difference| over all bins) and the minimum p before and after Bonferroni.
+    """
+    from scipy.stats import t as student_t
+    if len(a) < 2 or len(b) < 2:
+        raise ValueError("need at least two shards per arm for shard-spread errors")
     spectra, pvalues = {}, []
     for key in sorted(set.intersection(*[set(s["histograms"]) for s in a + b])):
-        x = np.array([s["histograms"][key]["counts_per_shower"] for s in a])
-        y = np.array([s["histograms"][key]["counts_per_shower"] for s in b])
-        nx = np.sum([s["histograms"][key]["counts"] for s in a], axis=0)
-        ny = np.sum([s["histograms"][key]["counts"] for s in b], axis=0)
+        x, y = _arm(a, key, normalized), _arm(b, key, normalized)
+        nx, ny = _count(a, key, normalized, size), _count(b, key, normalized, size)
         vx, vy = x.var(axis=0, ddof=1) / len(x), y.var(axis=0, ddof=1) / len(y)
         use = (nx >= min_count) & (ny >= min_count) & ((vx + vy) > 0)
         diff = x.mean(axis=0) - y.mean(axis=0)
@@ -88,14 +119,25 @@ def compare(a, b, *, min_count=20):
         spectra[key] = {"edges": a[0]["histograms"][key]["edges"], "a": x.mean(axis=0).tolist(),
                         "b": y.mean(axis=0).tolist(), "tested_bins": int(use.sum()),
                         "max_abs_t": float(stat.max()) if len(stat) else None,
-                        "min_p": float(p.min()) if len(p) else None}
+                        "min_p": float(p.min()) if len(p) else None,
+                        "difference_se": np.sqrt(vx + vy).tolist(), "tested_index": np.flatnonzero(use).tolist(),
+                        "pvalues": p.tolist(), "l1_difference": float(np.abs(diff).sum())}
     family = len(pvalues)
     for s in spectra.values():
         s["bonferroni_min_p"] = min(1.0, s["min_p"] * family) if s["min_p"] is not None else None
-    return {"metrics": metrics, "spectra": spectra,
-            "family": {"tested_bins": family, "bonferroni_min_p": min(1.0, min(pvalues) * family) if pvalues else None,
-                       "method": f"Welch t across independent shards; bins with >= {min_count} particles in both "
-                                 "arms; Bonferroni over all tested bins; descriptive, no admission band"}}
+    return spectra, {"tested_bins": family,
+                     "bonferroni_min_p": min(1.0, min(pvalues) * family) if pvalues else None,
+                     "method": f"Welch t across independent shards; bins with >= {min_count} particles in both "
+                               "arms; Bonferroni over all tested bins; descriptive, no admission band"}
+
+
+def compare(a, b, *, min_count=20, normalized="counts_per_shower", size="showers"):
+    """Ratios and per-bin Welch tests of two lists of shard summaries (see the module docstring); two or more shards
+    per arm. :func:`compare_metrics` and :func:`compare_spectra` are the two halves."""
+    if len(a) < 2 or len(b) < 2:
+        raise ValueError("need at least two shards per arm for shard-spread errors")
+    spectra, family = compare_spectra(a, b, min_count=min_count, normalized=normalized, size=size)
+    return {"metrics": compare_metrics(a, b), "spectra": spectra, "family": family}
 
 
 def _source(kind, seed, settings, args):
