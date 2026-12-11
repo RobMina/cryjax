@@ -197,6 +197,7 @@ class DeviceSource:
         self.key = make_key(seed)
         self.seed = seed
         self.tables, self.sampling = device_tables(table, dtype=self.dtype, **settings)
+        self.device = str(next(iter(self.tables["lifetime"].devices())))   # where the tables (and draws) live
         self.before = 0.0           # device clock at the end of the last device batch
         self.served_until = 0.0     # cumulative live time at the end of the last served shower
         self.batches = 0
@@ -250,8 +251,8 @@ class DeviceSource:
     def provenance(self):
         return {"generator": "cryjax-device", "model": "CRY 1.7", "seed": self.seed, "dtype": self.dtype,
                 "batch": self.batch, "capacity": self.capacity, "device_batches": self.batches,
-                "backend": jax.default_backend(), "rng": "jax threefry2x32; streams by batch and quantity",
-                "sampling": self.sampling}
+                "backend": jax.default_backend(), "device": self.device,
+                "rng": "jax threefry2x32; streams by batch and quantity", "sampling": self.sampling}
 
     def close(self):
         self.closed = True
