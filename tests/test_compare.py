@@ -1,4 +1,6 @@
 """Shard comparison on synthetic batches (no CRY tables needed)."""
+import json
+
 import numpy as np
 import pytest
 
@@ -63,8 +65,9 @@ def test_compare_is_its_two_halves():
     b = [C.summarise(synthetic(100 + i)) for i in range(5)]
     report = C.compare(a, b)
     spectra, family = C.compare_spectra(a, b)
-    assert report == {"metrics": C.compare_metrics(a, b), "spectra": spectra, "family": family}
-    s = report["spectra"]["13:w"]
+    brief = {k: {f: v for f, v in s.items() if f not in C.DETAIL} for k, s in spectra.items()}
+    assert report == {"metrics": C.compare_metrics(a, b), "spectra": brief, "family": family}
+    s = spectra["13:w"]
     assert len(s["tested_index"]) == len(s["pvalues"]) == s["tested_bins"] > 0
     assert len(s["difference_se"]) == len(s["a"]) and s["l1_difference"] >= 0
 
@@ -91,6 +94,69 @@ def test_other_layouts_estimate_the_counts():
     theirs, _ = C.compare_spectra([_per_event(s) for s in a], [_per_event(s) for s in b],
                                   normalized="counts_per_event", size="events")
     assert theirs.keys() == ours.keys()
-    for key in ours:     # equal shard sizes: mean x total size is the summed count, up to rounding at the threshold
+    for key in ours:     # the per-shard estimate is the summed count, up to rounding at the threshold
         np.testing.assert_allclose(theirs[key]["a"], ours[key]["a"], rtol=0, atol=0)
         assert abs(theirs[key]["tested_bins"] - ours[key]["tested_bins"]) <= 1
+
+
+def test_unequal_shards_count_each_at_its_own_size():
+    a = [C.summarise(synthetic(i, showers=n)) for i, n in enumerate((300, 900, 4000))]
+    for key in a[0]["histograms"]:
+        np.testing.assert_allclose(C._count([_per_event(s) for s in a], key, "counts_per_event", "events"),
+                                   C._count(a, key, "counts_per_shower", "showers"), rtol=1e-12, atol=1e-9)
+
+
+def test_shards_must_share_the_edges():
+    a = [C.summarise(synthetic(i)) for i in range(2)]
+    b = [C.summarise(synthetic(100 + i)) for i in range(2)]
+    key = sorted(b[1]["histograms"])[0]
+    b[1]["histograms"][key]["edges"] = [x + 1 for x in b[1]["histograms"][key]["edges"]]
+    with pytest.raises(ValueError, match="bin edges"):
+        C.compare_spectra(a, b)
+
+
+def _compare_0_1(a, b, *, min_count=20):
+    """compare() of cryjax 0.1 (commit 4b5f0df), verbatim: the report layout 0.2 keeps."""
+    from scipy.stats import t as student_t
+    if len(a) < 2 or len(b) < 2:
+        raise ValueError("need at least two shards per arm for shard-spread errors")
+    metrics = {}
+    for key in sorted(set.intersection(*[set(s["metrics"]) for s in a + b])):
+        x = np.array([s["metrics"][key] for s in a])
+        y = np.array([s["metrics"][key] for s in b])
+        ex, ey = x.std(ddof=1) / np.sqrt(len(x)), y.std(ddof=1) / np.sqrt(len(y))
+        ratio = float(x.mean() / y.mean()) if y.mean() else None
+        ratio_se = float(np.hypot(ex / y.mean(), x.mean() * ey / y.mean()**2)) if y.mean() else None
+        metrics[key] = {"a": float(x.mean()), "b": float(y.mean()), "a_se": float(ex), "b_se": float(ey),
+                        "ratio": ratio, "ratio_se": ratio_se}
+    spectra, pvalues = {}, []
+    for key in sorted(set.intersection(*[set(s["histograms"]) for s in a + b])):
+        x = np.array([s["histograms"][key]["counts_per_shower"] for s in a])
+        y = np.array([s["histograms"][key]["counts_per_shower"] for s in b])
+        nx = np.sum([s["histograms"][key]["counts"] for s in a], axis=0)
+        ny = np.sum([s["histograms"][key]["counts"] for s in b], axis=0)
+        vx, vy = x.var(axis=0, ddof=1) / len(x), y.var(axis=0, ddof=1) / len(y)
+        use = (nx >= min_count) & (ny >= min_count) & ((vx + vy) > 0)
+        diff = x.mean(axis=0) - y.mean(axis=0)
+        stat = np.abs(diff[use]) / np.sqrt((vx + vy)[use])
+        dof = (vx + vy)[use]**2 / (vx[use]**2 / (len(x) - 1) + vy[use]**2 / (len(y) - 1))
+        p = 2 * student_t.sf(stat, dof)
+        pvalues.extend(p.tolist())
+        spectra[key] = {"edges": a[0]["histograms"][key]["edges"], "a": x.mean(axis=0).tolist(),
+                        "b": y.mean(axis=0).tolist(), "tested_bins": int(use.sum()),
+                        "max_abs_t": float(stat.max()) if len(stat) else None,
+                        "min_p": float(p.min()) if len(p) else None}
+    family = len(pvalues)
+    for s in spectra.values():
+        s["bonferroni_min_p"] = min(1.0, s["min_p"] * family) if s["min_p"] is not None else None
+    return {"metrics": metrics, "spectra": spectra,
+            "family": {"tested_bins": family, "bonferroni_min_p": min(1.0, min(pvalues) * family) if pvalues else None,
+                       "method": f"Welch t across independent shards; bins with >= {min_count} particles in both "
+                                 "arms; Bonferroni over all tested bins; descriptive, no admission band"}}
+
+
+@pytest.mark.parametrize("na,nb,steep", [(2, 2, False), (4, 5, False), (3, 6, True)])
+def test_compare_report_is_unchanged_from_0_1(na, nb, steep):
+    a = [C.summarise(synthetic(i)) for i in range(na)]
+    b = [C.summarise(synthetic(100 + i, steep=steep)) for i in range(nb)]
+    assert json.dumps(C.compare(a, b), sort_keys=True) == json.dumps(_compare_0_1(a, b), sort_keys=True)

@@ -67,11 +67,22 @@ def _arm(shards, key, field):
 
 
 def _count(shards, key, normalized, size):
-    """Particles per bin over an arm: the shards' raw ``counts`` when every shard has them, else the mean normalised
-    count times the arm's total size (for summaries that keep only normalised histograms)."""
+    """Particles per bin over an arm: the shards' raw ``counts`` when every shard has them, else each shard's
+    normalised count times its own size, summed (for summaries that keep only normalised histograms)."""
     if all("counts" in s["histograms"][key] for s in shards):
         return np.sum([s["histograms"][key]["counts"] for s in shards], axis=0)
-    return _arm(shards, key, normalized).mean(axis=0) * sum(s[size] for s in shards)
+    return np.sum([np.asarray(s["histograms"][key][normalized], dtype=float) * s[size] for s in shards], axis=0)
+
+
+def _edges(a, b, key):
+    """The bin edges of histogram ``key``, which every shard of both arms must share."""
+    edges = a[0]["histograms"][key]["edges"]
+    if any(list(s["histograms"][key]["edges"]) != list(edges) for s in a + b):
+        raise ValueError(f"histogram {key!r}: shards disagree on the bin edges")
+    return edges
+
+
+DETAIL = ("difference_se", "tested_index", "pvalues", "l1_difference")
 
 
 def compare_metrics(a, b):
@@ -107,6 +118,7 @@ def compare_spectra(a, b, *, min_count=20, normalized="counts_per_shower", size=
         raise ValueError("need at least two shards per arm for shard-spread errors")
     spectra, pvalues = {}, []
     for key in sorted(set.intersection(*[set(s["histograms"]) for s in a + b])):
+        edges = _edges(a, b, key)
         x, y = _arm(a, key, normalized), _arm(b, key, normalized)
         nx, ny = _count(a, key, normalized, size), _count(b, key, normalized, size)
         vx, vy = x.var(axis=0, ddof=1) / len(x), y.var(axis=0, ddof=1) / len(y)
@@ -116,7 +128,7 @@ def compare_spectra(a, b, *, min_count=20, normalized="counts_per_shower", size=
         dof = (vx + vy)[use]**2 / (vx[use]**2 / (len(x) - 1) + vy[use]**2 / (len(y) - 1))
         p = 2 * student_t.sf(stat, dof)
         pvalues.extend(p.tolist())
-        spectra[key] = {"edges": a[0]["histograms"][key]["edges"], "a": x.mean(axis=0).tolist(),
+        spectra[key] = {"edges": edges, "a": x.mean(axis=0).tolist(),
                         "b": y.mean(axis=0).tolist(), "tested_bins": int(use.sum()),
                         "max_abs_t": float(stat.max()) if len(stat) else None,
                         "min_p": float(p.min()) if len(p) else None,
@@ -133,10 +145,12 @@ def compare_spectra(a, b, *, min_count=20, normalized="counts_per_shower", size=
 
 def compare(a, b, *, min_count=20, normalized="counts_per_shower", size="showers"):
     """Ratios and per-bin Welch tests of two lists of shard summaries (see the module docstring); two or more shards
-    per arm. :func:`compare_metrics` and :func:`compare_spectra` are the two halves."""
+    per arm. :func:`compare_metrics` and :func:`compare_spectra` are the two halves; the report keeps the 0.1 layout
+    (the per-bin detail keys in ``DETAIL`` stay in :func:`compare_spectra` only)."""
     if len(a) < 2 or len(b) < 2:
         raise ValueError("need at least two shards per arm for shard-spread errors")
     spectra, family = compare_spectra(a, b, min_count=min_count, normalized=normalized, size=size)
+    spectra = {k: {f: v for f, v in s.items() if f not in DETAIL} for k, s in spectra.items()}
     return {"metrics": compare_metrics(a, b), "spectra": spectra, "family": family}
 
 

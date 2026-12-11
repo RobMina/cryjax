@@ -20,7 +20,8 @@ RATE_PDGS = (*PDG, -13, -11, -211, -321)       # every species CRY emits, by sig
 
 
 def raw_summary(r):
-    """Summary of one host copy of a :func:`cryjax.device.raw` result."""
+    """Summary of one host copy of a :func:`cryjax.device.raw` result drawn with ``before=0`` (the last shower clock
+    is the live time); the caller checks ``overflow`` and ``invalid_pdf`` first, as :func:`time_device` does."""
     mask = np.asarray(r["mask"])
     return {"showers": len(r["clocks"]), "particles": int(r["particles"]),
             "mean_multiplicity": float(np.mean(r["multiplicity"])),
@@ -42,7 +43,9 @@ def batch_summary(batch, showers):
 
 def time_device(tables, key, *, showers=100000, capacity=None, repeat=3, dtype="float64"):
     """Per-pass summaries with ``wall_s`` of ``repeat`` device draws of ``showers`` showers (pool ``capacity``,
-    default 4 x showers). A pass that overflows its pool or reaches an undefined PDF row raises."""
+    default 4 x showers). ``dtype`` is the precision of the draws; pass the ``dtype`` the tables were built with
+    (:func:`cryjax.device.device_tables`) to time one precision end to end. A pass that overflows its pool or reaches
+    an undefined PDF row raises."""
     import jax
     from .device import raw
     capacity = 4*showers if capacity is None else capacity

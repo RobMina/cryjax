@@ -34,10 +34,12 @@ def test_device_passes(data_dir, dtype):
 
 
 def test_device_source_receipt(data_dir):
-    pytest.importorskip("jax")
+    jax = pytest.importorskip("jax")
     from cryjax import device as D, receipts as R
     with D.DeviceSource(seed=5, batch=500, table=data_dir / "cosmics_0.data") as s:
         s.next_showers(10)
         p = s.provenance()
     assert R.valid_sampling(p["sampling"], R.sampling_settings())
-    assert R.valid_device_receipt(p, devices=(p["device"],))
+    assert p["device"] == str(jax.devices()[0])
+    assert R.valid_device_receipt(p) == p["device"].startswith(R.GPU_DEVICES)          # default: a GPU only
+    assert R.valid_device_receipt(p, devices=(p["device"][:3],))

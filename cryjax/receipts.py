@@ -16,7 +16,7 @@ import math
 from .tables import SUBBOX_M, TABLE_SHA256
 
 INT32_MAX = 2**31 - 1
-GPU_DEVICES = ("cuda:", "gpu:")      # str(jax.Device) of a GPU: "cuda:0" (recent JAX) or "gpu:0"
+GPU_DEVICES = ("cuda:", "rocm:", "gpu:")   # str(jax.Device) of a GPU: "cuda:0" / "rocm:0" (recent JAX) or "gpu:0"
 
 
 def is_seed(value):
@@ -52,7 +52,9 @@ def valid_sampling(sampling, expected):
 
 def valid_device_receipt(receipt, *, capacities=("capacity",), devices=GPU_DEVICES):
     """True when ``receipt`` names the threefry2x32 stream, a device whose name starts with one of ``devices``
-    (default: a GPU) and positive int32 values for each key in ``capacities``."""
+    (default: a GPU) and positive int32 values for each key in ``capacities``; both are sequences of strings."""
+    if isinstance(capacities, str) or isinstance(devices, str):
+        raise TypeError("capacities and devices are sequences of strings, not a string")
     return (isinstance(receipt, dict) and isinstance(receipt.get("rng"), str)
             and receipt["rng"].startswith("jax threefry2x32")
             and isinstance(receipt.get("device"), str) and receipt["device"].startswith(tuple(devices))

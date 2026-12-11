@@ -32,6 +32,11 @@ def test_device_receipt():
     r = {"rng": "jax threefry2x32; streams", "device": "cuda:0", "capacity": 4}
     assert R.valid_device_receipt(r)
     assert R.valid_device_receipt(dict(r, device="gpu:1"))
+    assert R.valid_device_receipt(dict(r, device="rocm:0"))
+    with pytest.raises(TypeError):
+        R.valid_device_receipt(r, devices="cuda:1")         # a string would match by its characters
+    with pytest.raises(TypeError):
+        R.valid_device_receipt(r, capacities="capacity")
     assert not R.valid_device_receipt(dict(r, device="TFRT_CPU_0"))
     assert R.valid_device_receipt(dict(r, device="TFRT_CPU_0"), devices=("TFRT_CPU",))
     assert not R.valid_device_receipt(dict(r, rng="mt19937"))
