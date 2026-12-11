@@ -47,14 +47,14 @@ def test_float32_bin_lookup_keeps_the_drawn_bin():
 
 
 def test_float32_raw_batch_with_an_edge_energy_is_valid(data_dir):
-    """The float32 raw batch that stopped a run (a species-3 energy rounded to 1e4 MeV, whose next-bin time row is
-    empty) draws without an undefined PDF row."""
+    """The float32 raw batch that stopped a run (a positron drawn in the 6.3-10 GeV bin whose float32 energy rounds to
+    10000.01 MeV; the time row of the next bin is empty) draws without an undefined PDF row."""
     tables, _ = D.device_tables(data_dir / "cosmics_0.data", dtype="float32")
     key = jax.random.fold_in(D.make_key(2026121100), 27350)
     r = D.raw(tables, key, 0., showers=100000, capacity=400000, dtype="float32")
     assert not r["overflow"] and not r["invalid_pdf"]
     ke = np.asarray(r["ke"])[np.asarray(r["mask"])]
-    assert np.any(ke == np.float32(1e4))                             # the edge value is still drawn, in its bin
+    assert np.any((ke >= 1e4) & (ke < 1e4*(1 + 1e-5)))               # the lane rounded across the edge is still drawn
 
 
 def test_dtype_is_checked():
