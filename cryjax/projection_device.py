@@ -10,8 +10,8 @@ does with it (the rules of Mu2e's CosmicCRY):
 - one event per shower that ends such a run with at least one selected particle; every row of the event gets the same
   time offset, uniform in ``offset_ns``.
 
-Shapes are fixed (``selected_capacity`` rows); an overflow is reported. Floats follow ``dtype``; 64-bit JAX is
-required, as for :mod:`cryjax.device`.
+Shapes are fixed (``selected_capacity`` rows); an overflow is reported. Every floating array follows ``dtype`` (no
+dtype comes from JAX defaults); 64-bit JAX is required, as for :mod:`cryjax.device`.
 """
 from functools import partial
 
@@ -33,7 +33,7 @@ def intersection(position, direction, lower, upper, up=1):
 
     Returns the highest crossing along ``up`` (zeros where none) and the hit mask."""
     result = jnp.zeros_like(position)
-    highest = jnp.full(position.shape[0], -jnp.inf)
+    highest = jnp.full(position.shape[0], -jnp.inf, position.dtype)
     for axis, plane in faces(lower, upper, up):
         scale = (plane-position[:, axis])/jnp.where(direction[:, axis] != 0, direction[:, axis], 1)
         point = (position + scale[:, None]*direction).at[:, axis].set(plane)
@@ -65,18 +65,21 @@ def select(r, cfg, key, pending, pending_count, *, showers, selected_capacity, a
     r: the raw batch (:func:`cryjax.device.raw` keys) with ``r["delay"]`` the delay column (s) the rows carry and
     ``r["clocks"]`` returned as given. cfg: :func:`device_config`. key: the batch key (the time offsets draw tag 15 of
     it). pending, pending_count: rows carried from the previous batch (``selected_capacity`` x 9, :data:`ROW`).
-    axes: detector axis i is CRY axis axes[i]. dtype: the device float of the rows.
+    axes: detector axis i is CRY axis axes[i] (a tuple: static). dtype: the device float ("float32" or "float64"):
+    the config is cast to it and every floating array select creates is in it, so a float32 call computes in
+    float32 throughout (shower energy sums included).
 
     Returns the complete rows (``rows``, ``row_count``) with their event slot in this batch (``slots``), the clocks of
     the batch's events (``clocks``, ``events``), the rows still pending, and the flags ``overflow``, ``invalid_pdf``,
     ``world_miss`` (a target-crossing particle that misses the world box), the counts ``overenergy`` (raw showers at
     or above the limit) and ``carried`` (selected particles moved to a later shower)."""
     up = up_axis(axes)
+    cfg = {k: v.astype(dtype) if jnp.issubdtype(v.dtype, jnp.floating) else v for k, v in cfg.items()}
     mass_index = jnp.searchsorted(cfg["mass_pdg"], jnp.abs(r["pdg"]))
     mass = cfg["mass"][mass_index]
     energy = r["ke"]+mass
     above = r["mask"] & (r["ke"] >= cfg["min_ke"])
-    sums = jnp.zeros(showers, jnp.float64).at[r["shower"]].add(jnp.where(above, energy, 0))
+    sums = jnp.zeros(showers, dtype).at[r["shower"]].add(jnp.where(above, energy, 0))
     position = r["position"][:, jnp.array(axes)]*1000+cfg["reference"]
     direction = r["direction"][:, jnp.array(axes)]
     _, hit = intersection(position, direction, cfg["target_lo"], cfg["target_hi"], up)

@@ -19,8 +19,8 @@ C++ reference behind a four-function C ABI, with a tool that measures how well t
 **Raw showers, and their projection.** Both backends return showers in CRY's frame (metres, MeV, seconds; positions
 on the z = 0 plane of the 300 m subbox; cumulative live time per shower). `cryjax.projection` and
 `cryjax.projection_device` place them in a detector by the rules of Geant4-based CRY generators (Mu2e's CosmicCRY):
-the kinetic-energy cut, a frame map given by the caller (detector axis i = CRY axis `axes[i]`, in mm, shifted by
-`reference_mm`), the full-line crossing of a target box through its five faces other than the floor, and the start
+the kinetic-energy cut, a frame map given by the caller (detector axis i = CRY axis `axes[i]`, a tuple, in mm,
+shifted by `reference_mm`), the full-line crossing of a target box through its five faces other than the floor, and the start
 point at the highest crossing of a world box; on the device also the over-energy carry and the per-event time offset.
 The boxes, the reference point, the cuts and the time-offset range are the experiment's inputs (`Projection`). The
 experiment's geometry (where the boxes come from), its event format and anything after the generator stay in its own

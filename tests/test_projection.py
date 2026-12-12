@@ -34,12 +34,13 @@ def test_up_axis_and_face_order():
     with pytest.raises(ValueError):
         up_axis((0, 0, 1))
     assert [a for a, _ in faces((0, 0, 0), (1, 1, 1), 1)] == [1, 2, 2, 0, 0]
-    # z up: the same box crossed through its top, a z face, and a vertical line under the floor that still crosses
+    # z up: vertical lines from above and from below both cross the top face (full lines); a horizontal line along y
+    # crosses both y faces at the same height, and the first face tested (y lower) is kept
     pos = np.array([[0, 0, 20], [0, 0, -20], [0, 20, 0]])
     direction = np.array([[0, 0, -1], [0, 0, 1], [0, -1, 0]])
     hit, mask = highest_intersection(pos, direction, (-10, -10, -10), (10, 10, 10), up=2)
     assert mask.tolist() == [True, True, True]
-    np.testing.assert_array_equal(hit, [[0, 0, 10], [0, 0, 10], [0, 10, 0]])
+    np.testing.assert_array_equal(hit, [[0, 0, 10], [0, 0, 10], [0, -10, 0]])
 
 
 def test_map_cuts_total_energy_and_world_projection():
@@ -116,9 +117,9 @@ def test_device_intersection_matches_host(dtype):
             jnp.asarray(position, dtype), jnp.asarray(direction, dtype), jnp.asarray([-10., -12, -8], dtype),
             jnp.asarray([10., 12, 8], dtype), up=up)
         valid = np.asarray(valid)
-        if dtype == "float64":
+        if dtype == "float64":                                      # (on a GPU, FMA may move the last bit)
             np.testing.assert_array_equal(valid, mask)
-            np.testing.assert_array_equal(np.asarray(got)[mask], ref[mask])
+            np.testing.assert_allclose(np.asarray(got)[mask], ref[mask], rtol=1e-13, atol=1e-12)
         else:                                                       # float32 may flip lines that graze an edge
             assert np.mean(valid != mask) < 2e-3
             both = valid & mask
@@ -149,6 +150,12 @@ def test_device_select_matches_host_project(dtype):
     else:
         np.testing.assert_allclose(rows[:, 1:], want, rtol=2e-5, atol=1e-3)
     assert int(out["events"]) == len(np.unique(ref["shower"]))
+    # the config is cast inside: a config already in the device float gives the same rows bit for bit
+    cast = {k: v.astype(dtype) if jnp.issubdtype(v.dtype, jnp.floating) else v
+            for k, v in device_config(config).items()}
+    again = select(r, cast, jax.random.key(1), jnp.zeros((cap, 9), dtype), jnp.array(0),
+                   showers=showers, selected_capacity=cap, axes=MU2E_AXES, dtype=dtype)
+    np.testing.assert_array_equal(np.asarray(again["rows"]), np.asarray(out["rows"]))
     np.testing.assert_array_equal(np.asarray(out["clocks"])[:int(out["events"])],
                                   np.asarray(r["clocks"])[np.unique(ref["shower"])])
 
