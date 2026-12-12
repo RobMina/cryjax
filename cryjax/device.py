@@ -57,8 +57,10 @@ def pdf_to_device(pdf, dtype):
     cdf = np.cumsum(safe, axis=-1)
     cdf[:, -1] = 1
     lo, hi = np.log10([pdf.low, pdf.high]) if pdf.kind == "log" else (pdf.low, pdf.high)
-    return DevicePdf(jnp.asarray(cdf, dtype), jnp.asarray(total[:, 0] > 0), jnp.asarray(lo, dtype),
-                     jnp.asarray(hi, dtype), jnp.asarray({"dis": 0, "lin": 1, "log": 2}[pdf.kind]))
+    # the range stays float64 whatever the device float: draw rounds it to the device float for the value (as before)
+    # and uses it exactly for the bin lookup
+    return DevicePdf(jnp.asarray(cdf, dtype), jnp.asarray(total[:, 0] > 0), jnp.asarray(lo, np.float64),
+                     jnp.asarray(hi, np.float64), jnp.asarray({"dis": 0, "lin": 1, "log": 2}[pdf.kind]))
 
 
 def stack(pdfs, dtype):
@@ -80,14 +82,28 @@ def inverse(cdf, row, uniform):
     return lax.fori_loop(0, n.bit_length(), step, (lo, hi))[0]
 
 
-def draw(pdf, row, u, within, species=None):
+def _value(index, within, lo, hi, mode, n):
+    linear = lo + (index+within)*(hi-lo)/n
+    return jnp.where(mode == 0, lo + index*(hi-lo)/max(1, n-1), jnp.where(mode == 2, 10.0**linear, linear))
+
+
+def draw(pdf, row, u, within, species=None, *, lookup=False):
+    """(value, valid) of the drawn bin of each lane's row, in the device float of `u`.
+
+    lookup=True adds a third array: the same value in float64, from the same bin and `within`, for finding the bin of
+    the value in a float64 binning. In float32 the value can round onto a bin edge (10**x just below 10 GeV becomes
+    1e4), and a lookup of the float32 value would then place it in the next bin. In float64 it is the value itself.
+    """
     index = inverse(pdf.cdf, row, u)
     lo, hi, mode = (x if species is None else x[species] for x in (pdf.low, pdf.high, pdf.mode))
     n = pdf.cdf.shape[-1]
-    linear = lo + (index+within)*(hi-lo)/n
-    value = jnp.where(mode == 0, lo + index*(hi-lo)/max(1, n-1),
-                      jnp.where(mode == 2, 10.0**linear, linear))
-    return value, pdf.valid[row] & (index < n)
+    value = _value(index, within, lo.astype(u.dtype), hi.astype(u.dtype), mode, n)
+    ok = pdf.valid[row] & (index < n)
+    if not lookup:
+        return value, ok
+    if value.dtype == jnp.float64:
+        return value, ok, value
+    return value, ok, _value(index, within.astype(jnp.float64), lo, hi, mode, n)
 
 
 def device_tables(path=None, *, dtype="float64", **settings):
@@ -99,8 +115,8 @@ def device_tables(path=None, *, dtype="float64", **settings):
     arrays = {"primary": pdf_to_device(prepared["primary_pdf"], dtype),
               "multiplicity": pdf_to_device(t["nParticles300"], dtype),
               "species": pdf_to_device(t["particleFractions"], dtype),
-              "primary_edges": jnp.asarray(t["primaryBins"], dtype),
-              "secondary_edges": jnp.asarray(t["secondaryBins"], dtype),
+              "primary_edges": jnp.asarray(t["primaryBins"], np.float64),     # bin lookups are float64 (draw)
+              "secondary_edges": jnp.asarray(t["secondaryBins"], np.float64),
               "lifetime": jnp.asarray(prepared["lifetime_s"], dtype), "pdg": jnp.asarray(cry_tables.PDG)}
     for key, suffix in (("energy", "KEDist"), ("time", "TimeDist"), ("angle", "CosThetaDist"), ("charge", "ChargeDist")):
         arrays[key] = stack([t[s+suffix] for s in cry_tables.SPECIES], dtype)
@@ -126,9 +142,10 @@ def raw(t, key, before, *, showers, capacity, dtype="float64"):
     0-14 of ``key`` are used; callers that draw more from the same key start at tag 15.
     """
     before = jnp.asarray(before, dtype)
-    primary, good = draw(t["primary"], jnp.zeros(showers, jnp.int32), uniform(key, 0, (showers,), dtype),
-                         uniform(key, 1, (showers,), dtype))
-    pbin = jnp.searchsorted(t["primary_edges"], primary, side="right")-1
+    primary, good, primary_lookup = draw(t["primary"], jnp.zeros(showers, jnp.int32),
+                                         uniform(key, 0, (showers,), dtype), uniform(key, 1, (showers,), dtype),
+                                         lookup=True)
+    pbin = jnp.searchsorted(t["primary_edges"], primary_lookup, side="right")-1
     mult, ok = draw(t["multiplicity"], pbin, uniform(key, 2, (showers,), dtype), jnp.zeros(showers, dtype))
     mult = mult.astype(jnp.int32)
     ends = jnp.cumsum(mult)
@@ -139,9 +156,10 @@ def raw(t, key, before, *, showers, capacity, dtype="float64"):
     pb = pbin[shower]
     species, valid = draw(t["species"], pb, uniform(key, 3, (capacity,), dtype), jnp.zeros(capacity, dtype))
     species = species.astype(jnp.int32)-1
-    ke, energy_ok = draw(t["energy"], species*(t["primary_edges"].size-1)+pb,
-                         uniform(key, 4, (capacity,), dtype), uniform(key, 5, (capacity,), dtype), species)
-    sb = jnp.searchsorted(t["secondary_edges"], ke, side="right")-1
+    ke, energy_ok, ke_lookup = draw(t["energy"], species*(t["primary_edges"].size-1)+pb,
+                                    uniform(key, 4, (capacity,), dtype), uniform(key, 5, (capacity,), dtype), species,
+                                    lookup=True)
+    sb = jnp.searchsorted(t["secondary_edges"], ke_lookup, side="right")-1
     time_row = species*(t["secondary_edges"].size-1)+sb
     delay, time_ok = draw(t["time"], time_row, uniform(key, 6, (capacity,), dtype),
                           uniform(key, 7, (capacity,), dtype), species)

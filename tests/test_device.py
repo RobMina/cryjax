@@ -26,6 +26,37 @@ def test_pdf_inverse_and_within_bin_semantics(dtype):
     assert np.all(valid)
 
 
+def test_float32_bin_lookup_keeps_the_drawn_bin():
+    """A float32 value can round onto the upper edge of its bin (10**x just below 1e4 MeV is 1e4 in float32); the
+    float64 lookup value from the same bin and `within` stays inside it. Float64 returns the value itself."""
+    pdf = T.Pdf("", 1e-9, 1e8, "log", np.ones((1, 85)))
+    edges = jnp.asarray(10.0**(np.arange(86)/5 - 9))                 # edge 65 is exactly 1e4, as in the tables
+    u = jnp.array([64.5/85], jnp.float32)
+    within = jnp.array([0.9999980926513672], jnp.float32)           # the failing lane of a float32 run (seed
+    row = jnp.zeros(1, jnp.int32)                                    # 2026121100, batch 27350)
+    value, ok, lookup = D.draw(D.pdf_to_device(pdf, "float32"), row, u, within, lookup=True)
+    assert value.dtype == np.float32 and lookup.dtype == np.float64 and bool(ok[0])
+    assert float(value[0]) == 1e4                                    # the float32 value sits on the edge
+    assert float(lookup[0]) < 1e4
+    assert int(jnp.searchsorted(edges, lookup, side="right")[0]) - 1 == 64
+    assert int(jnp.searchsorted(edges, value.astype(jnp.float64), side="right")[0]) - 1 == 65
+    v64, ok64, l64 = D.draw(D.pdf_to_device(pdf, "float64"), row, u.astype(jnp.float64), within.astype(jnp.float64),
+                            lookup=True)
+    assert l64 is v64 and v64.dtype == np.float64
+    assert D.draw(D.pdf_to_device(pdf, "float32"), row, u, within)[0].dtype == np.float32   # value-only call unchanged
+
+
+def test_float32_raw_batch_with_an_edge_energy_is_valid(data_dir):
+    """The float32 raw batch that stopped a run (a positron drawn in the 6.3-10 GeV bin whose float32 energy rounds to
+    10000.01 MeV; the time row of the next bin is empty) draws without an undefined PDF row."""
+    tables, _ = D.device_tables(data_dir / "cosmics_0.data", dtype="float32")
+    key = jax.random.fold_in(D.make_key(2026121100), 27350)
+    r = D.raw(tables, key, 0., showers=100000, capacity=400000, dtype="float32")
+    assert not r["overflow"] and not r["invalid_pdf"]
+    ke = np.asarray(r["ke"])[np.asarray(r["mask"])]
+    assert np.any((ke >= 1e4) & (ke < 1e4*(1 + 1e-5)))               # the lane rounded across the edge is still drawn
+
+
 def test_dtype_is_checked():
     with pytest.raises(ValueError, match="dtype"):
         D._dtype("float16")
