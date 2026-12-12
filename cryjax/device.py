@@ -1,4 +1,5 @@
-"""JAX re-implementation of CRY 1.7's correlated shower sampler (raw showers, no detector projection).
+"""JAX re-implementation of CRY 1.7's correlated shower sampler (raw showers; their projection onto a detector is
+:mod:`cryjax.projection_device`).
 
 Host code parses and uploads the verified tables (:mod:`cryjax.tables`); it never draws showers. :func:`raw` draws,
 on the device and in one jitted program, everything CRY's generator draws for a batch of showers: primary energy and

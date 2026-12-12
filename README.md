@@ -9,15 +9,23 @@ C++ reference behind a four-function C ABI, with a tool that measures how well t
 |---|---|---|
 | `cryjax.tables` | strict parser of the release tables; checks their SHA-256; reproduces CRYPrimary's setup for a latitude and date (solar cycle, geomagnetic cutoff, partial rates, primary spectrum, live time per shower) | NumPy |
 | `cryjax.device` | `raw(...)`: one jitted program that draws whole raw showers on a JAX device (primary energy and live time, multiplicity, species, energies, delays, angles, charges, lateral positions); `DeviceSource`: the same showers served batch by batch | JAX (CPU or GPU), 64-bit mode |
+| `cryjax.projection` | projection of raw showers onto a detector, with a CRY generator's cuts: kinetic-energy cut, frame map (`axes`, `reference_mm`), target box crossing through five faces, start point on the world box (`highest_intersection`, `project`) | NumPy |
+| `cryjax.projection_device` | the same on the device, with the acceptance loop of Mu2e's CosmicCRY (over-energy showers carried to the next shower below `max_shower_mev`, across batches; one time offset per event): `select`, fused with `raw` by the caller | JAX, 64-bit mode |
 | `cryjax.native` | `CrySource`: raw showers from the C++ CRY 1.7 through the shim (`cryjax/native/cry_shim.cc`) | NumPy, ctypes, a built shim |
 | `cryjax.compare` | device vs native (or any two settings) on independent shards: rate and spectrum ratios with shard errors, per-bin Welch tests, Bonferroni over all bins; `compare_metrics` / `compare_spectra` take any shard summaries of the same layout (an experiment's accepted samples too) | SciPy |
 | `cryjax.timing` | generation timing of `raw` (per pass, after `block_until_ready`) and of the C++ source, each pass summarised (multiplicity, live time, rate per species) | NumPy; JAX for the device |
 | `cryjax.receipts` | checks of sampling receipts (table, latitude, date, subbox, threefry stream, device, capacities) and the exact exposure of independently seeded shards (no repeated seed, `math.fsum` live time) | standard library |
 
-**Raw showers only.** Both backends return showers in CRY's frame (metres, MeV, seconds; positions on the z = 0
-plane of the 300 m subbox; cumulative live time per shower). Projecting them onto a detector, energy cuts and the
-acceptance loop of an experiment's generator belong to the experiment's code. `mu2e-fastsim` is the first user: it
-keeps the Mu2e projection and selection and imports the sampler from here.
+**Raw showers, and their projection.** Both backends return showers in CRY's frame (metres, MeV, seconds; positions
+on the z = 0 plane of the 300 m subbox; cumulative live time per shower). `cryjax.projection` and
+`cryjax.projection_device` place them in a detector by the rules of Geant4-based CRY generators (Mu2e's CosmicCRY):
+the kinetic-energy cut, a frame map given by the caller (detector axis i = CRY axis `axes[i]`, a tuple, in mm,
+shifted by `reference_mm`), the full-line crossing of a target box through its five faces other than the floor, and the start
+point at the highest crossing of a world box; on the device also the over-energy carry and the per-event time offset.
+The boxes, the reference point, the cuts and the time-offset range are the experiment's inputs (`Projection`). The
+experiment's geometry (where the boxes come from), its event format and anything after the generator stay in its own
+code. `mu2e-fastsim` is the first user: it builds the Mu2e boxes from its GDML, passes `axes=(1, 2, 0)` and imports
+the sampler and the projection from here.
 
 ## Install
 
