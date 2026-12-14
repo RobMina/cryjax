@@ -68,10 +68,14 @@ def _arm(shards, key, field):
 
 def _count(shards, key, normalized, size):
     """Particles per bin over an arm: the shards' raw ``counts`` when every shard has them, else each shard's
-    normalised count times its own size, summed (for summaries that keep only normalised histograms)."""
+    normalised count times its own size, summed and rounded to whole particles (for summaries that keep only
+    normalised histograms). The rounding undoes the division's float error, which could otherwise leave a bin of
+    exactly ``min_count`` particles just below it (20/77*77 is 19.999999999999996 in float64; a float32 20/3 times 3
+    is 19.9999995)."""
     if all("counts" in s["histograms"][key] for s in shards):
         return np.sum([s["histograms"][key]["counts"] for s in shards], axis=0)
-    return np.sum([np.asarray(s["histograms"][key][normalized], dtype=float) * s[size] for s in shards], axis=0)
+    return np.rint(np.sum([np.asarray(s["histograms"][key][normalized], dtype=float) * s[size] for s in shards],
+                          axis=0))
 
 
 def _edges(a, b, key):
