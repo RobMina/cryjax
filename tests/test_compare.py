@@ -113,7 +113,7 @@ def test_a_rebuilt_count_of_exactly_min_count_is_tested(dtype, size):
     norm = (dtype(20) / dtype(size)).item()
     assert norm * size < 20                                   # what the count was before the rounding
 
-    def shard(v):
+    def shard(v):        # normalised counts only (no raw "counts"), so _count rebuilds them
         return {"events": size, "metrics": {}, "histograms": {"k": {"edges": [0, 1], "counts_per_event": [v]}}}
     a, b = [shard(norm), shard(0.0)], [shard(0.0), shard(norm)]
     assert C._count(a, "k", "counts_per_event", "events").tolist() == [20.0]

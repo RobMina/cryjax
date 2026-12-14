@@ -71,7 +71,8 @@ def _count(shards, key, normalized, size):
     normalised count times its own size, summed and rounded to whole particles (for summaries that keep only
     normalised histograms). The rounding undoes the division's float error, which could otherwise leave a bin of
     exactly ``min_count`` particles just below it (20/77*77 is 19.999999999999996 in float64; a float32 20/3 times 3
-    is 19.9999995)."""
+    is 19.9999995). It assumes unweighted histograms normalised by ``size``; for anything else the rebuilt count is
+    only approximate, and the rounding can move a bin across the gate."""
     if all("counts" in s["histograms"][key] for s in shards):
         return np.sum([s["histograms"][key]["counts"] for s in shards], axis=0)
     return np.rint(np.sum([np.asarray(s["histograms"][key][normalized], dtype=float) * s[size] for s in shards],
