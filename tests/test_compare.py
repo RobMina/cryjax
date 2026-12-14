@@ -94,16 +94,33 @@ def test_other_layouts_estimate_the_counts():
     theirs, _ = C.compare_spectra([_per_event(s) for s in a], [_per_event(s) for s in b],
                                   normalized="counts_per_event", size="events")
     assert theirs.keys() == ours.keys()
-    for key in ours:     # the per-shard estimate is the summed count, up to rounding at the threshold
+    for key in ours:     # the rebuilt count is the summed count, so the same bins are tested
         np.testing.assert_allclose(theirs[key]["a"], ours[key]["a"], rtol=0, atol=0)
-        assert abs(theirs[key]["tested_bins"] - ours[key]["tested_bins"]) <= 1
+        assert theirs[key]["tested_bins"] == ours[key]["tested_bins"]
 
 
 def test_unequal_shards_count_each_at_its_own_size():
     a = [C.summarise(synthetic(i, showers=n)) for i, n in enumerate((300, 900, 4000))]
     for key in a[0]["histograms"]:
-        np.testing.assert_allclose(C._count([_per_event(s) for s in a], key, "counts_per_event", "events"),
-                                   C._count(a, key, "counts_per_shower", "showers"), rtol=1e-12, atol=1e-9)
+        np.testing.assert_array_equal(C._count([_per_event(s) for s in a], key, "counts_per_event", "events"),
+                                      C._count(a, key, "counts_per_shower", "showers"))
+
+
+@pytest.mark.parametrize("dtype, size", [(np.float64, 77), (np.float32, 3)], ids=["float64", "float32"])
+def test_a_rebuilt_count_of_exactly_min_count_is_tested(dtype, size):
+    """20 particles in a shard of `size` events: normalised in `dtype`, the product falls just below 20 (before the
+    rounding the bin was not tested at min_count=20); the rebuilt count is exactly 20 and the bin is tested."""
+    norm = (dtype(20) / dtype(size)).item()
+    assert norm * size < 20                                   # what the count was before the rounding
+
+    def shard(v):        # normalised counts only (no raw "counts"), so _count rebuilds them
+        return {"events": size, "metrics": {}, "histograms": {"k": {"edges": [0, 1], "counts_per_event": [v]}}}
+    a, b = [shard(norm), shard(0.0)], [shard(0.0), shard(norm)]
+    assert C._count(a, "k", "counts_per_event", "events").tolist() == [20.0]
+    spectra, family = C.compare_spectra(a, b, min_count=20, normalized="counts_per_event", size="events")
+    assert spectra["k"]["tested_bins"] == 1 and family["tested_bins"] == 1
+    spectra, _ = C.compare_spectra(a, b, min_count=21, normalized="counts_per_event", size="events")
+    assert spectra["k"]["tested_bins"] == 0                   # and 20 particles stay below 21
 
 
 def test_shards_must_share_the_edges():
