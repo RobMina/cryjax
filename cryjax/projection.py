@@ -9,7 +9,10 @@ that places them in a detector does, per particle,
    the detector frame); the detector's up axis is the one CRY z maps to;
 3. the target test: the particle's full line (both directions) must cross the target box through one of its five
    faces other than the bottom one (edges inclusive);
-4. the start point: the highest crossing of the same line with the five faces of the world box.
+4. the start point: the highest crossing of the same line with the five faces of the world box. A target box may
+   reach below the world floor; a shallow line can then cross the target only below the floor and meet none of the
+   world's five faces (the floor is not one). Such a particle never enters the world, so it is dropped like a target
+   miss and counted; the rest of its shower is unchanged. (Mu2e's CosmicCRY aborts the job there.)
 
 These are the rules of Geant4-based CRY generators such as Mu2e's CosmicCRY (mu2e-fastsim keeps its geometry and
 uses ``axes=(1, 2, 0)``: detector x, y, z = CRY y, z, x). :mod:`cryjax.projection_device` is the JAX twin, fused with
@@ -88,12 +91,14 @@ def masses(pdg, table=None):
     return mass
 
 
-def project(batch, config, axes):
+def project(batch, config, axes, *, outside=False):
     """Per-particle cut and map of a raw batch (:class:`cryjax.native.CryBatch` layout), before shower acceptance.
 
-    Returns the particles whose line crosses the target, as a dict of arrays in the detector frame (``shower``,
-    ``pdg``, total energy ``e``, delay ``t`` in s after the shower's clock, start point ``x``, ``px``, ``y``, ``py``,
-    ``z``, ``pz``), and the summed total energy per raw shower over the particles above ``min_ke_mev``."""
+    Returns the particles whose line crosses the target and the world box, as a dict of arrays in the detector frame
+    (``shower``, ``pdg``, total energy ``e``, delay ``t`` in s after the shower's clock, start point ``x``, ``px``,
+    ``y``, ``py``, ``z``, ``pz``), and the summed total energy per raw shower over the particles above
+    ``min_ke_mev``. A target crossing that meets no world face is dropped (module docstring, step 4); with
+    ``outside=True`` their count is returned third."""
     up = up_axis(axes)
     rows = batch.particles
     rows = rows[rows["ke"] >= config.min_ke_mev]
@@ -107,12 +112,12 @@ def project(batch, config, axes):
     _, hit = highest_intersection(position, direction, config.target_min_mm, config.target_max_mm, up)
     position, world_hit = highest_intersection(position[hit], direction[hit], config.world_min_mm,
                                                config.world_max_mm, up)
-    if not np.all(world_hit):
-        raise RuntimeError("target-intersecting particle misses the world projection")
-    momentum = np.sqrt(energy[hit] * energy[hit] - mass[hit] * mass[hit])[:, None] * direction[hit]
-    out = {"shower": shower[hit], "pdg": pdg[hit], "e": energy[hit],
-           "t": rows["t"][hit] - batch.cumulative_seconds[shower[hit]]}
+    keep = np.flatnonzero(hit)[world_hit]          # target crossings that enter the world
+    position = position[world_hit]
+    momentum = np.sqrt(energy[keep] * energy[keep] - mass[keep] * mass[keep])[:, None] * direction[keep]
+    out = {"shower": shower[keep], "pdg": pdg[keep], "e": energy[keep],
+           "t": rows["t"][keep] - batch.cumulative_seconds[shower[keep]]}
     for j, a in enumerate("xyz"):
         out[a] = position[:, j]
         out["p" + a] = momentum[:, j]
-    return out, sums
+    return (out, sums, int(np.sum(~world_hit))) if outside else (out, sums)

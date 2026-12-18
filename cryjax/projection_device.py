@@ -3,7 +3,8 @@
 :func:`select` takes a raw batch from :func:`cryjax.device.raw` (CRY frame) and does what a Geant4-based CRY generator
 does with it (the rules of Mu2e's CosmicCRY):
 
-- the per-particle kinetic-energy cut, the frame map and the target and world box tests of :mod:`cryjax.projection`;
+- the per-particle kinetic-energy cut, the frame map and the target and world box tests of :mod:`cryjax.projection`
+  (a target crossing that meets no world face is dropped and counted, as there);
 - the over-energy loop: a raw shower whose summed total energy (particles above the cut) reaches ``max_shower_mev``
   is not an event of its own; the particles it selected are carried to the next shower below the limit, across
   batches (``pending``);
@@ -70,9 +71,10 @@ def select(r, cfg, key, pending, pending_count, *, showers, selected_capacity, a
     float32 throughout (shower energy sums included).
 
     Returns the complete rows (``rows``, ``row_count``) with their event slot in this batch (``slots``), the clocks of
-    the batch's events (``clocks``, ``events``), the rows still pending, and the flags ``overflow``, ``invalid_pdf``,
-    ``world_miss`` (a target-crossing particle that misses the world box), the counts ``overenergy`` (raw showers at
-    or above the limit) and ``carried`` (selected particles moved to a later shower)."""
+    the batch's events (``clocks``, ``events``), the rows still pending, the flags ``overflow`` and ``invalid_pdf``,
+    and the counts ``outside_world`` (particles above the cut whose line crosses the target but meets no world face:
+    dropped, the rest of their shower unchanged), ``overenergy`` (raw showers at or above the limit) and ``carried``
+    (selected particles moved to a later shower)."""
     up = up_axis(axes)
     cfg = {k: v.astype(dtype) if jnp.issubdtype(v.dtype, jnp.floating) else v for k, v in cfg.items()}
     mass_index = jnp.searchsorted(cfg["mass_pdg"], jnp.abs(r["pdg"]))
@@ -84,7 +86,7 @@ def select(r, cfg, key, pending, pending_count, *, showers, selected_capacity, a
     direction = r["direction"][:, jnp.array(axes)]
     _, hit = intersection(position, direction, cfg["target_lo"], cfg["target_hi"], up)
     position, world_hit = intersection(position, direction, cfg["world_lo"], cfg["world_hi"], up)
-    keep = above & hit
+    keep = above & hit & world_hit       # a target crossing that meets no world face never enters the world
     selected = jnp.sum(keep)
     indices = jnp.nonzero(keep, size=selected_capacity, fill_value=0)[0]
     rows = jnp.concatenate([r["pdg"][:, None], energy[:, None], position,
@@ -117,5 +119,5 @@ def select(r, cfg, key, pending, pending_count, *, showers, selected_capacity, a
             "clocks": r["clocks"][clock_index], "events": n_events, "before_next": r["clocks"][-1],
             "pending": rows[pending_index], "pending_count": n_pending, "particles": r["particles"],
             "overflow": overflow, "invalid_pdf": r["invalid_pdf"],
-            "world_miss": jnp.any(keep & ~world_hit), "overenergy": jnp.sum(~low),
+            "outside_world": jnp.sum(above & hit & ~world_hit), "overenergy": jnp.sum(~low),
             "carried": jnp.sum(keep & (terminal[r["shower"]] != r["shower"]))}
